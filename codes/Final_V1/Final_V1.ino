@@ -81,6 +81,9 @@ FirebaseAuth auth;
 FirebaseConfig config;
 
 unsigned long sendDataPrevMillis = 0;
+const unsigned long FB_OFFLINE_TIMEOUT_MS = 5000;
+unsigned long lastFbOkMs = 0;
+bool manualOfflineStopped = false;
 bool isAuto = false;
 int lastLevelF = -1;
 int lastLevelG = -1;
@@ -89,24 +92,46 @@ float lastDistG = -1;
 unsigned long lastDurF = 0;
 unsigned long lastDurG = 0;
 
+void allRelaysOff() {
+  digitalWrite(feedPin,   RELAY_OFF);
+  digitalWrite(filterPin, RELAY_OFF);
+  digitalWrite(pumpPin,   RELAY_OFF);
+  digitalWrite(uvPin,     RELAY_OFF);
+}
+
 //Manual Relay
 void manualControl() {
-  if (!Firebase.ready()) return;
-  if (!Firebase.RTDB.getString(&fbdo, "/system/mode")) return;
+  bool fbSynced = false;
 
-  String mode = fbdo.stringData();
-  mode.toLowerCase();
-  isAuto = (mode == "auto");
-  autoFloatCheck(isAuto);
-  if (mode != "manual") return;
+  if (WiFi.status() == WL_CONNECTED && Firebase.ready() &&
+      Firebase.RTDB.getString(&fbdo, "/system/mode")) {
+    String mode = fbdo.stringData();
+    mode.toLowerCase();
+    isAuto = (mode == "auto");
+    autoFloatCheck(isAuto);
 
-  if (Firebase.RTDB.getJSON(&fbdo, "/devices")) {
-    FirebaseJson &dev = fbdo.jsonObject();
-    FirebaseJsonData d;
-    if (dev.get(d, "inletValve"))  digitalWrite(feedPin,   d.boolValue ? RELAY_ON : RELAY_OFF);
-    if (dev.get(d, "outletValve")) digitalWrite(filterPin, d.boolValue ? RELAY_ON : RELAY_OFF);
-    if (dev.get(d, "uvaLight"))    digitalWrite(uvPin,     d.boolValue ? RELAY_ON : RELAY_OFF);
-    if (dev.get(d, "waterPump"))   digitalWrite(pumpPin,   d.boolValue ? RELAY_ON : RELAY_OFF);
+    if (mode != "manual") {
+      fbSynced = true;
+    } else if (Firebase.RTDB.getJSON(&fbdo, "/devices")) {
+      FirebaseJson &dev = fbdo.jsonObject();
+      FirebaseJsonData d;
+      if (dev.get(d, "inletValve"))  digitalWrite(feedPin,   d.boolValue ? RELAY_ON : RELAY_OFF);
+      if (dev.get(d, "outletValve")) digitalWrite(filterPin, d.boolValue ? RELAY_ON : RELAY_OFF);
+      if (dev.get(d, "uvaLight"))    digitalWrite(uvPin,     d.boolValue ? RELAY_ON : RELAY_OFF);
+      if (dev.get(d, "waterPump"))   digitalWrite(pumpPin,   d.boolValue ? RELAY_ON : RELAY_OFF);
+      fbSynced = true;
+    }
+  }
+
+  if (fbSynced) {
+    lastFbOkMs = millis();
+    manualOfflineStopped = false;
+  } else if (!isAuto && (millis() - lastFbOkMs >= FB_OFFLINE_TIMEOUT_MS)) {
+    allRelaysOff();
+    if (!manualOfflineStopped) {
+      manualOfflineStopped = true;
+      Serial.println("Firebase offline in MANUAL - all relays OFF");
+    }
   }
 }
 
@@ -492,6 +517,7 @@ void setup() {
   //start from clean point
   flowPulses = 0;
   lastFlowMs = millis();
+  lastFbOkMs = millis();
 }
 
 //Print all outputs to Serial
