@@ -238,16 +238,13 @@ void readLevels() {
 
 
 //TDS Calculation
-float tdsCalculation(float waterTempC = 25.0) {
+float tdsCalculation() {
   float sum = 0;
   for (int i = 0; i < 8; i++) {
     sum += ads.computeVolts(ads.readADC_SingleEnded(1));  // A1 - TDS sensor
     delay(2);
   }
-  float voltage = sum / 8.0;
-
-  // Temperature compensation to 25°C
-  float v = voltage / (1.0 + 0.02 * (waterTempC - 25.0));
+  float v = sum / 8.0;
 
   float tds = (133.42 * v * v * v
              - 255.86 * v * v
@@ -539,8 +536,7 @@ void loop() {
     readLevels();
 
     float tempC = readTempC();
-    float tdsTemp = (tempC > 0 && tempC < 80) ? tempC : 25.0;
-    int tdsPpm = adsOk ? (int)roundf(tdsCalculation(tdsTemp)) : 0;
+    int tdsPpm = adsOk ? (int)roundf(tdsCalculation()) : 0;
     float turbidity = adsOk ? readTurbidity() : -1.0;
     float phValue = adsOk ? readPH() : -1.0;
     float flowLpm = readFlowLpm();
