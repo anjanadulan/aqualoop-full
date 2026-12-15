@@ -31,6 +31,7 @@ void setPump(bool on) {
 void autoStop() {
   setPump(false);
   setInlet(false);
+  digitalWrite(filterPin, RELAY_OFF);
   Serial.println("Auto stop");
 }
 
@@ -40,13 +41,17 @@ void autoFloatCheck(bool isAuto) {
     if (wasAuto) {
       setPump(false);
       setInlet(false);
+      digitalWrite(filterPin, RELAY_OFF);
       pumpFault = false;
       wasAuto = false;
     }
     return;
   }
 
-  wasAuto = true;
+  if (!wasAuto) {
+    digitalWrite(filterPin, RELAY_OFF);
+    wasAuto = true;
+  }
 
   if (pumpOn) {
     if (digitalRead(L_float)) {

@@ -19,19 +19,19 @@ Adafruit_ADS1115 ads;
 const float CLEAR_VOLTS = 2.0;
 
 //RelayCtr
-#define feedPin            39   // Inlet
-#define filterPin          40   // Outlet
-#define pumpPin            41   // WaterPump
-#define uvPin              42   // Uv
+#define feedPin            4   // Inlet
+#define filterPin          5   // Outlet
+#define pumpPin            6   // WaterPump
+#define uvPin              7   // Uv
 
 #define RELAY_ON  LOW
 #define RELAY_OFF HIGH
 
 //Level HCSR
-#define trigF  4           
-#define echoF  5           
-#define trigG  6           
-#define echoG  7  
+#define trigF  39      
+#define echoF  40        
+#define trigG  41        
+#define echoG  42
 
 const float full  = 3.0;     // distance at 100%
 const float empty = 11.0;    // distance at 0%;
@@ -120,6 +120,10 @@ void syncAutoRelays() {
   }
   if (!Firebase.ready()) return;
 
+  bool outOk = true;
+  if (!synced) {
+    outOk = Firebase.RTDB.setBool(&fbdo, "/devices/outletValve", false);
+  }
   if (!synced || inletOn != lastInlet) {
     if (Firebase.RTDB.setBool(&fbdo, "/devices/inletValve", inletOn)) {
       lastInlet = inletOn;
@@ -132,7 +136,7 @@ void syncAutoRelays() {
       lastPump = pumpOn;
     }
   }
-  if (lastInlet == inletOn && lastPump == pumpOn) {
+  if (outOk && lastInlet == inletOn && lastPump == pumpOn) {
     synced = true;
   }
 }
@@ -140,11 +144,34 @@ void syncAutoRelays() {
 //Turbidity Calculation
 float readVolts() {
   long sum = 0;
-  for (int i = 0; i < 20; i++) {
+  for (int i = 0; i < 8; i++) {
     sum += ads.readADC_SingleEnded(0);   // A0 - Turbidity sensor
-    delay(5);
+    delay(2);
   }
-  return ads.computeVolts(sum / 20);
+  return ads.computeVolts(sum / 8);
+}
+
+float readTurbidity() {
+  float volts = readVolts();
+  // 0% = same as clear water, 100% = no light reaching the sensor
+  float turbidity = (1.0 - volts / CLEAR_VOLTS) * 100.0;
+  turbidity = constrain(turbidity, 0.0, 100.0);
+
+  Serial.print("A0: ");
+  Serial.print(volts, 3);
+  Serial.print(" V, Turbidity: ");
+  Serial.print(turbidity, 1);
+  Serial.println(" %");
+  return turbidity;
+}
+
+void uploadTurbidity(float turbidity) {
+  if (!Firebase.ready()) return;
+  if (Firebase.RTDB.setFloat(&fbdo, "/sensors/turbidityIndex", turbidity)) {
+    Serial.println("Turbidity data sent successfully");
+  } else {
+    Serial.println("Write failed: " + fbdo.errorReason());
+  }
 }
 
 //Read PErcent
@@ -187,11 +214,11 @@ void uploadPercent() {
 //TDS Calculation
 float tdsCalculation(float waterTempC = 25.0) {
   float sum = 0;
-  for (int i = 0; i < 10; i++) {
+  for (int i = 0; i < 8; i++) {
     sum += ads.computeVolts(ads.readADC_SingleEnded(1));  // A1 - TDS sensor
-    delay(10);
+    delay(2);
   }
-  float voltage = sum / 10.0;
+  float voltage = sum / 8.0;
 
   // Temperature compensation to 25°C
   float v = voltage / (1.0 + 0.02 * (waterTempC - 25.0));
@@ -217,11 +244,11 @@ void uploadTdsData(int ppmValue) {
 //PH Calculation
 float readPH() {
   float sum = 0;
-  for (int i = 0; i < 20; i++) {
+  for (int i = 0; i < 8; i++) {
     sum += ads.computeVolts(ads.readADC_SingleEnded(2));  // A2
-    delay(10);
+    delay(2);
   }
-  float voltage = (sum / 20) * (32.0 / 22.0);   // undo the divider
+  float voltage = (sum / 8.0) * (32.0 / 22.0);   // undo the divider
 
   Serial.printf("pH voltage: %.3f V\n", voltage);
   float ph = 7.0 + (V7 - voltage) / ((V4 - V7) / 3.0);
@@ -363,7 +390,11 @@ void uploadFlow(float lpm) {
 float readTempC() {
   tempSensor.requestTemperatures();
   float c = tempSensor.getTempCByIndex(0);
-  if (c == DEVICE_DISCONNECTED_C || c == 85.0) return NAN;
+  if (c == DEVICE_DISCONNECTED_C || c == 85.0) {
+    Serial.printf("Temp NO READING (raw=%.2f, devices=%d)\n", c, tempSensor.getDeviceCount());
+    if (c == DEVICE_DISCONNECTED_C) tempSensor.begin();
+    return NAN;
+  }
   return c;
 }
 
@@ -378,20 +409,37 @@ void uploadTemp(float tempC) {
 
 
 
-void setup() {
-  Serial.begin(115200);
-  delay(1000);
+void uploadFloats() {
+  if (!Firebase.ready()) return;
+  bool highFloat = digitalRead(H_float);
+  bool lowFloat = digitalRead(L_float);
 
-  //Relays OFF first
-  pinMode(feedPin, OUTPUT);
-  pinMode(filterPin, OUTPUT);
-  pinMode(pumpPin, OUTPUT);
-  pinMode(uvPin, OUTPUT);
+  if (Firebase.RTDB.setBool(&fbdo, "/tanks/filtered/highFloat", highFloat)) {
+    Serial.print("Filtaration H_Float triggered : ");
+    Serial.println(highFloat);
+  } else {
+    Serial.println("Write failed: " + fbdo.errorReason());
+  }
 
+  if (Firebase.RTDB.setBool(&fbdo, "/tanks/greywater/lowFloat", lowFloat)) {
+    Serial.print("Filtaration L_Float triggered : ");
+    Serial.println(lowFloat);
+  } else {
+    Serial.println("Write failed: " + fbdo.errorReason());
+  }
+}
+
+void initPins() {
+  //Relays OFF before OUTPUT to avoid boot glitch
   digitalWrite(feedPin, RELAY_OFF);
   digitalWrite(filterPin, RELAY_OFF);
   digitalWrite(pumpPin, RELAY_OFF);
   digitalWrite(uvPin, RELAY_OFF);
+
+  pinMode(feedPin, OUTPUT);
+  pinMode(filterPin, OUTPUT);
+  pinMode(pumpPin, OUTPUT);
+  pinMode(uvPin, OUTPUT);
 
   //HCSR
   pinMode(trigF, OUTPUT);
@@ -421,8 +469,16 @@ void setup() {
   oledMsg("Starting...");
   waitForAds();
 
+  //temp
+  tempSensor.begin();
+  tempSensor.setResolution(10);
+  Serial.printf("DS18B20 devices found: %d\n", tempSensor.getDeviceCount());
+}
+
+void initWiFi() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   oledMsg("Connecting WiFi", WIFI_SSID);
+  Serial.print("Connecting to WiFi");
   while (WiFi.status() != WL_CONNECTED) {
     if (!adsPresent()) {                       // ADS removed while connecting
       waitForAds();                            // shows the error until it's back
@@ -431,23 +487,13 @@ void setup() {
     delay(300);
     Serial.print(".");
   }
-  oledMsg("WiFi connected", WiFi.localIP().toString());
-
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  oledMsg("Connecting WiFi", WIFI_SSID);
-  while (WiFi.status() != WL_CONNECTED) { delay(300); Serial.print("."); }
-  oledMsg("WiFi connected", WiFi.localIP().toString());
-
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.print("Connecting to WiFi");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
   Serial.println();
   Serial.print("Connected with IP : ");
   Serial.println(WiFi.localIP().toString());
+  oledMsg("WiFi connected", WiFi.localIP().toString());
+}
 
+void initFirebase() {
   config.api_key = apiKey;
   auth.user.email = USER_EMAIL;
   auth.user.password = USER_PASSWORD;
@@ -458,17 +504,21 @@ void setup() {
   fbdo.setResponseSize(2048);
 
   Serial.println("Starting Firebase...");
-  Firebase.begin(&config,&auth);
+  Firebase.begin(&config, &auth);
   Firebase.setDoubleDigits(5);
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+
+  initPins();
+  initWiFi();
+  initFirebase();
 
   //start from clean point
   flowPulses = 0;
   lastFlowMs = millis();
-
-  //temp
-  tempSensor.begin();
-  tempSensor.setResolution(10);
-  
 }
 
 void loop() {
@@ -484,70 +534,41 @@ void loop() {
     }
   }
 
-  if(Firebase.ready() && (millis() - sendDataPrevMillis > 1000 || sendDataPrevMillis == 0 )){
+  if (millis() - sendDataPrevMillis > 1000 || sendDataPrevMillis == 0) {
     sendDataPrevMillis = millis();
-    
-    Firebase.RTDB.setInt(&fbdo, "/system/lastUpdate", millis());
 
-    bool highFloat = digitalRead(H_float);
-    bool lowFloat = digitalRead(L_float);
-
-     
-
-    if (Firebase.RTDB.setBool(&fbdo, "/tanks/filtered/highFloat", highFloat)) {
-      Serial.print("Filtaration H_Float triggered : ");
-      Serial.println(highFloat);
+    static bool onlineSent = false;
+    if (Firebase.ready()) {
+      if (!onlineSent && Firebase.RTDB.setBool(&fbdo, "/system/esp32Online", true)) {
+        onlineSent = true;
+      }
+      Firebase.RTDB.setInt(&fbdo, "/system/lastUpdate", millis());
     } else {
-      Serial.println("Write failed: " + fbdo.errorReason());
+      onlineSent = false;
     }
 
-    if (Firebase.RTDB.setBool(&fbdo, "/tanks/greywater/lowFloat", lowFloat)) {
-      Serial.print("Filtaration L_Float triggered : ");
-      Serial.println(lowFloat);
-    } else {
-      Serial.println("Write failed: " + fbdo.errorReason());
-    }
-
-    //Manual
+    uploadFloats();
     manualControl();
 
-    //temp
     float tempC = readTempC();
     uploadTemp(tempC);
 
-    //TDS
     float tdsValue = tdsCalculation(isnan(tempC) ? 25.0 : tempC);
     uploadTdsData((int)roundf(tdsValue));
     uploadPercent();
 
-    //Turbidity
-    float volts = readVolts();
-    // 0% = same as clear water, 100% = no light reaching the sensor
-    float turbidity = (1.0 - volts / CLEAR_VOLTS) * 100.0;
-    turbidity = constrain(turbidity, 0.0, 100.0);
+    float turbidity = readTurbidity();
+    uploadTurbidity(turbidity);
 
-    Serial.print("A0: ");
-    Serial.print(volts, 3);
-    Serial.print(" V, Turbidity: ");
-    Serial.print(turbidity, 1);
-    Serial.println(" %");
-
-    if (Firebase.RTDB.setFloat(&fbdo, "/sensors/turbidityIndex", turbidity)) {
-      Serial.println("Turbidity data sent successfully");
-    } else {
-      Serial.println("Write failed: " + fbdo.errorReason());
-    }
-
-    
     float phValue = readPH();
     uploadPhData(phValue);
 
     float flowLpm = readFlowLpm();
     uploadFlow(flowLpm);
+
     autoControl(isAuto, lastLevelG, lastLevelF, flowLpm, turbidity);
     syncAutoRelays();
-
   }
-  
+
   delay(10);
 }
