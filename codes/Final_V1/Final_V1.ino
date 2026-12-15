@@ -497,6 +497,31 @@ void setup() {
   lastFlowMs = millis();
 }
 
+//Print all outputs to Serial
+void printStatus(float tempC, int tdsPpm, float turbidity, float phValue, float flowLpm) {
+  bool inOn  = (digitalRead(feedPin)   == RELAY_ON);
+  bool outOn = (digitalRead(filterPin) == RELAY_ON);
+  bool pmpOn = (digitalRead(pumpPin)   == RELAY_ON);
+  bool uvOn  = (digitalRead(uvPin)     == RELAY_ON);
+
+  Serial.println("______________________________");
+  Serial.printf("Mode: %s | WiFi: %s | FB: %s | ADS: %s | Fault: %s\n",
+    isAuto ? "AUTO" : "MANUAL",
+    WiFi.status() == WL_CONNECTED ? "OK" : "OFF",
+    Firebase.ready() ? "OK" : "OFF",
+    adsOk ? "OK" : "ERR",
+    pumpFault ? "YES" : "NO");
+  Serial.printf("Filtered  : %d%% (%.1f cm / %lu us) | H_float: %d\n",
+    lastLevelF, lastDistF, lastDurF, digitalRead(H_float));
+  Serial.printf("Greywater : %d%% (%.1f cm / %lu us) | L_float: %d\n",
+    lastLevelG, lastDistG, lastDurG, digitalRead(L_float));
+  Serial.printf("Temp: %.2f C | TDS: %d ppm | Turb: %.1f%% | pH: %.2f | Flow: %.2f L/min\n",
+    tempC, tdsPpm, turbidity, phValue, flowLpm);
+  Serial.printf("Relays -> Inlet: %s | Outlet: %s | Pump: %s | UV: %s\n",
+    inOn ? "ON" : "OFF", outOn ? "ON" : "OFF", pmpOn ? "ON" : "OFF", uvOn ? "ON" : "OFF");
+  Serial.println();
+  }
+
 void loop() {
   autoFloatCheck(isAuto);
 
@@ -523,9 +548,7 @@ void loop() {
     autoControl(isAuto, lastLevelG, lastLevelF, flowLpm, turbidity);
     uploadAll(tempC, tdsPpm, turbidity, phValue, flowLpm);
 
-    Serial.printf("F:%d%% (%.1fcm/%luus) G:%d%% (%.1fcm/%luus) | T:%.1fC TDS:%d Turb:%.1f%% pH:%.2f Flow:%.2f\n",
-      lastLevelF, lastDistF, lastDurF, lastLevelG, lastDistG, lastDurG,
-      tempC, tdsPpm, turbidity, phValue, flowLpm);
+    printStatus(tempC, tdsPpm, turbidity, phValue, flowLpm);
   }
 
   delay(10);
