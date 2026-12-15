@@ -8,6 +8,10 @@
 #include <OneWire.h>
 #include <DallasTemperature.h>
 
+// ph yellow wire
+// tds green wire
+// temp orange wire
+
 //ADS
 Adafruit_ADS1115 ads;
 
@@ -17,8 +21,8 @@ const float CLEAR_VOLTS = 2.0;
 //RelayCtr
 #define feedPin            39   // Inlet
 #define filterPin          40   // Outlet
-#define uvPin              41   // WaterPump
-#define glassCleanerPin    42   // Uv
+#define pumpPin            41   // WaterPump
+#define uvPin              42   // Uv
 
 #define RELAY_ON  LOW
 #define RELAY_OFF HIGH
@@ -35,9 +39,10 @@ const float empty = 11.0;    // distance at 0%;
 //FloatSW
 #define H_float 10
 #define L_float 11
+#include "automation.h"
 
 
-//PH
+//PH  - yellow wire
 const float V7 = 2.500;   // module voltage in pH 7 buffer
 const float V4 = 2.973;   // module voltage in pH 4 buffer
 
@@ -50,7 +55,7 @@ Adafruit_SSD1306 oled(128, 64, &Wire1, -1);
 
 bool oledOk = false;
 bool adsOk  = false;
-unsigned long lastOled = 0, lastAdsCheck = 0;
+unsigned long lastOled = 0;
 
 ////Flow sensor
 //Flow sensor
@@ -74,7 +79,9 @@ FirebaseAuth auth;
 FirebaseConfig config;
 
 unsigned long sendDataPrevMillis = 0;
-int timestamp = 0;
+bool isAuto = false;
+int lastLevelF = -1;
+int lastLevelG = -1;
 
 //Manual Relay
 void manualControl() {
@@ -83,6 +90,8 @@ void manualControl() {
 
   String mode = fbdo.stringData();
   mode.toLowerCase();
+  isAuto = (mode == "auto");
+  autoFloatCheck(isAuto);
   if (mode != "manual") return;
 
   if (Firebase.RTDB.getBool(&fbdo, "/devices/inletValve")) {
@@ -92,10 +101,39 @@ void manualControl() {
     digitalWrite(filterPin, fbdo.boolData() ? RELAY_ON : RELAY_OFF);
   }
   if (Firebase.RTDB.getBool(&fbdo, "/devices/uvaLight")) {
-    digitalWrite(glassCleanerPin, fbdo.boolData() ? RELAY_ON : RELAY_OFF);
+    digitalWrite(uvPin, fbdo.boolData() ? RELAY_ON : RELAY_OFF);
   }
   if (Firebase.RTDB.getBool(&fbdo, "/devices/waterPump")) {
-    digitalWrite(uvPin, fbdo.boolData() ? RELAY_ON : RELAY_OFF);
+    digitalWrite(pumpPin, fbdo.boolData() ? RELAY_ON : RELAY_OFF);
+  }
+}
+
+//Sync auto relays
+void syncAutoRelays() {
+  static bool lastInlet = false;
+  static bool lastPump = false;
+  static bool synced = false;
+
+  if (!isAuto) {
+    synced = false;
+    return;
+  }
+  if (!Firebase.ready()) return;
+
+  if (!synced || inletOn != lastInlet) {
+    if (Firebase.RTDB.setBool(&fbdo, "/devices/inletValve", inletOn)) {
+      lastInlet = inletOn;
+    }
+  }
+  if (!synced || pumpOn != lastPump) {
+    bool pOk = Firebase.RTDB.setBool(&fbdo, "/devices/waterPump", pumpOn);
+    bool uOk = Firebase.RTDB.setBool(&fbdo, "/devices/uvaLight", pumpOn);
+    if (pOk && uOk) {
+      lastPump = pumpOn;
+    }
+  }
+  if (lastInlet == inletOn && lastPump == pumpOn) {
+    synced = true;
   }
 }
 
@@ -125,21 +163,13 @@ int readLevelPercent(int trigPin, int echoPin) {
   return constrain((int)roundf(pct), 0, 100);
 }
 
-void printLevel(const char* name, int pct) {
-  Serial.print(name);
-  if (pct < 0) {
-    Serial.print("no echo");
-  } else {
-    Serial.print(pct);
-    Serial.print('%');
-  }
-}
-
 //Upload Oercent
 void uploadPercent() {
   int pF = readLevelPercent(trigF, echoF);
   delay(30);
   int pG = readLevelPercent(trigG, echoG);
+  lastLevelF = pF;
+  lastLevelG = pG;
 
   if (!Firebase.ready()) return;
 
@@ -166,9 +196,11 @@ float tdsCalculation(float waterTempC = 25.0) {
   // Temperature compensation to 25°C
   float v = voltage / (1.0 + 0.02 * (waterTempC - 25.0));
 
-  return (133.42 * v * v * v
-        - 255.86 * v * v
-        + 857.39 * v) * 0.5;
+  float tds = (133.42 * v * v * v
+             - 255.86 * v * v
+             + 857.39 * v) * 0.5;
+  if (tds < 0) tds = 0;
+  return tds;
 }
 
 //Upload TDS Values
@@ -192,7 +224,8 @@ float readPH() {
   float voltage = (sum / 20) * (32.0 / 22.0);   // undo the divider
 
   Serial.printf("pH voltage: %.3f V\n", voltage);
-  return 7.0 + (V7 - voltage) / ((V4 - V7) / 3.0);
+  float ph = 7.0 + (V7 - voltage) / ((V4 - V7) / 3.0);
+  return constrain(ph, 0.0, 14.0);
 }
 
 
@@ -336,7 +369,7 @@ float readTempC() {
 
 void uploadTemp(float tempC) {
   if (!Firebase.ready() || isnan(tempC)) return;
-  if (Firebase.RTDB.setFloat(&fbdo, "/sensors/tempC", tempC)) {
+  if (Firebase.RTDB.setFloat(&fbdo, "/sensors/temperatureC", tempC)) {
     Serial.printf("Temp: %.2f C\n", tempC);
   } else {
     Serial.printf("Temp error: %s\n", fbdo.errorReason().c_str());
@@ -348,6 +381,17 @@ void uploadTemp(float tempC) {
 void setup() {
   Serial.begin(115200);
   delay(1000);
+
+  //Relays OFF first
+  pinMode(feedPin, OUTPUT);
+  pinMode(filterPin, OUTPUT);
+  pinMode(pumpPin, OUTPUT);
+  pinMode(uvPin, OUTPUT);
+
+  digitalWrite(feedPin, RELAY_OFF);
+  digitalWrite(filterPin, RELAY_OFF);
+  digitalWrite(pumpPin, RELAY_OFF);
+  digitalWrite(uvPin, RELAY_OFF);
 
   //HCSR
   pinMode(trigF, OUTPUT);
@@ -394,16 +438,6 @@ void setup() {
   while (WiFi.status() != WL_CONNECTED) { delay(300); Serial.print("."); }
   oledMsg("WiFi connected", WiFi.localIP().toString());
 
-  pinMode(feedPin, OUTPUT);
-  pinMode(filterPin, OUTPUT);
-  pinMode(uvPin, OUTPUT);
-  pinMode(glassCleanerPin, OUTPUT);
-  
-  digitalWrite(feedPin, RELAY_OFF);
-  digitalWrite(filterPin, RELAY_OFF);
-  digitalWrite(uvPin, RELAY_OFF);
-  digitalWrite(glassCleanerPin, RELAY_OFF);
-
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.print("Connecting to WiFi");
   while (WiFi.status() != WL_CONNECTED) {
@@ -438,13 +472,16 @@ void setup() {
 }
 
 void loop() {
+  autoFloatCheck(isAuto);
 
   //OLED Update
   if (millis() - lastOled > 1000) {
     lastOled = millis();
     drawStatus();
-    lastAdsCheck = millis();
-    if (!adsPresent()) waitForAds();
+    if (!adsPresent()) {
+      autoStop();
+      waitForAds();
+    }
   }
 
   if(Firebase.ready() && (millis() - sendDataPrevMillis > 1000 || sendDataPrevMillis == 0 )){
@@ -480,7 +517,7 @@ void loop() {
 
     //TDS
     float tdsValue = tdsCalculation(isnan(tempC) ? 25.0 : tempC);
-    uploadTdsData(tdsValue);
+    uploadTdsData((int)roundf(tdsValue));
     uploadPercent();
 
     //Turbidity
@@ -507,6 +544,8 @@ void loop() {
 
     float flowLpm = readFlowLpm();
     uploadFlow(flowLpm);
+    autoControl(isAuto, lastLevelG, lastLevelF, flowLpm, turbidity);
+    syncAutoRelays();
 
   }
   
