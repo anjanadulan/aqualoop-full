@@ -73,8 +73,6 @@ unsigned long lastFlowMs = 0;
 #define ONE_WIRE_PIN 15
 OneWire oneWire(ONE_WIRE_PIN);
 DallasTemperature tempSensor(&oneWire);
-bool tempReady = false;
-unsigned long lastTempScan = 0;
 
 
 
@@ -135,7 +133,7 @@ void uploadAll(float tempC, int tdsPpm, float turbidity, float phValue, float fl
   if (lastLevelF >= 0) Firebase.RTDB.setInt(&fbdo, "/tanks/filtered/levelPercent", lastLevelF);
   if (lastLevelG >= 0) Firebase.RTDB.setInt(&fbdo, "/tanks/greywater/levelPercent", lastLevelG);
 
-  if (!isnan(tempC)) Firebase.RTDB.setFloat(&fbdo, "/sensors/temperatureC", tempC);
+  Firebase.RTDB.setFloat(&fbdo, "/sensors/temperatureC", tempC);
   if (adsOk) {
     Firebase.RTDB.setInt(&fbdo, "/sensors/tdsPpm", tdsPpm);
     Firebase.RTDB.setFloat(&fbdo, "/sensors/turbidityIndex", turbidity);
@@ -405,24 +403,8 @@ float readFlowLpm() {
 
 //Temp
 float readTempC() {
-  if (!tempReady) {
-    if (millis() - lastTempScan < 10000) return NAN;
-    lastTempScan = millis();
-    tempSensor.begin();
-    tempReady = (tempSensor.getDeviceCount() > 0);
-    if (!tempReady) return NAN;
-  }
   tempSensor.requestTemperatures();
-  float c = tempSensor.getTempCByIndex(0);
-  if (c == DEVICE_DISCONNECTED_C || c == 85.0) {
-    Serial.printf("Temp NO READING (raw=%.2f)\n", c);
-    if (c == DEVICE_DISCONNECTED_C) {
-      tempReady = false;
-      lastTempScan = millis();
-    }
-    return NAN;
-  }
-  return c;
+  return tempSensor.getTempCByIndex(0);
 }
 
 void initPins() {
@@ -467,9 +449,6 @@ void initPins() {
 
   //temp
   tempSensor.begin();
-  tempSensor.setResolution(10);
-  tempReady = (tempSensor.getDeviceCount() > 0);
-  Serial.printf("DS18B20 devices found: %d\n", tempSensor.getDeviceCount());
 }
 
 void initWiFi() {
@@ -535,7 +514,8 @@ void loop() {
     readLevels();
 
     float tempC = readTempC();
-    int tdsPpm = adsOk ? (int)roundf(tdsCalculation(isnan(tempC) ? 25.0 : tempC)) : 0;
+    float tdsTemp = (tempC > 0 && tempC < 80) ? tempC : 25.0;
+    int tdsPpm = adsOk ? (int)roundf(tdsCalculation(tdsTemp)) : 0;
     float turbidity = adsOk ? readTurbidity() : -1.0;
     float phValue = adsOk ? readPH() : -1.0;
     float flowLpm = readFlowLpm();
@@ -545,7 +525,7 @@ void loop() {
 
     Serial.printf("F:%d%% (%.1fcm/%luus) G:%d%% (%.1fcm/%luus) | T:%.1fC TDS:%d Turb:%.1f%% pH:%.2f Flow:%.2f\n",
       lastLevelF, lastDistF, lastDurF, lastLevelG, lastDistG, lastDurG,
-      isnan(tempC) ? -1.0 : tempC, tdsPpm, turbidity, phValue, flowLpm);
+      tempC, tdsPpm, turbidity, phValue, flowLpm);
   }
 
   delay(10);
