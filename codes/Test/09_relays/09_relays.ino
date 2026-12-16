@@ -1,5 +1,7 @@
 /*
   09 - 4 RELAY CHANNELS
+  a relay controls the power you distribute 
+  esp32 tells the rely to open or close
 */
 #define feedPin            39   // Inlet
 #define filterPin          40   // Outlet
@@ -15,18 +17,25 @@ bool relayState[4] = {false, false, false, false};
 
 void setRelay(int i, bool on) {
   relayState[i] = on;
+  //change esp pin statts
   digitalWrite(relayPins[i], on ? RELAY_ON : RELAY_OFF);
+  //mention what changes
   Serial.printf("Relay %s -> %s\n", relayNames[i], on ? "ON" : "OFF");
 }
 
 void setup() {
   Serial.begin(115200);
   delay(1000);
+  //set every relay as an output and force all relays to off first
+  //so that nothing switches on by accident when the ESP32 boots up
   for (int i = 0; i < 4; i++) {
     pinMode(relayPins[i], OUTPUT);
     digitalWrite(relayPins[i], RELAY_OFF);
   }
+
   Serial.println("Relay test: startup sequence");
+
+  //call setRelay() to switch each relay on and off in sequence
   for (int i = 0; i < 4; i++) {
     setRelay(i, true);
     delay(1500);

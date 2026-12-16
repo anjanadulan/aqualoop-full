@@ -11,6 +11,7 @@
 #define H_float 10 //filtered tank 
 #define L_float 11 //greywater tank
 
+//memory variables to store last readings and last print time
 int lastH = -1, lastL = -1;
 unsigned long lastPrint = 0;
 
@@ -28,13 +29,17 @@ void loop() {
   int h = digitalRead(H_float);
   int l = digitalRead(L_float);
 
+  // to check if anything changed
   bool changed = (h != lastH) || (l != lastL);
-  if (changed || millis() - lastPrint > 1000) {
+  if (changed || millis() - lastPrint > 1000) {+
+    //save and print
     lastPrint = millis();
     lastH = h;
     lastL = l;
     Serial.printf("H_float (filtered)  = %d  %s\n", h, h ? "HIGH / switch OPEN" : "LOW / switch CLOSED");
+    //if the float switch is closed, the tank is full and the pump should stop                 
     Serial.printf("L_float (greywater) = %d  %s\n", l, l ? "HIGH / switch OPEN" : "LOW / switch CLOSED");
+    //if the float switch is closed, the tank is full and the pump should stop     
     if (changed) Serial.println("   ^^^ CHANGED");
     Serial.println("---");
   }

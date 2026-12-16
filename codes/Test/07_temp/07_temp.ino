@@ -12,7 +12,8 @@ const int oneWireBus = 4;
 // Setup a oneWire instance to communicate with any OneWire devices
 OneWire oneWire(oneWireBus);
 
-// Pass our oneWire reference to Dallas Temperature sensor 
+// Create the temperature sensor object and give it the bus to use.
+// The & means "pass the address of oneWire" so the library can use it.
 DallasTemperature sensors(&oneWire);
 
 void setup() {
@@ -23,7 +24,9 @@ void setup() {
 }
 
 void loop() {
+  //tells the sensor to take new temperature measurements or ull read an old value
   sensors.requestTemperatures(); 
+  //read the temperature in Celsius and Fahrenheit
   float temperatureC = sensors.getTempCByIndex(0);
   float temperatureF = sensors.getTempFByIndex(0);
   Serial.print(temperatureC);
